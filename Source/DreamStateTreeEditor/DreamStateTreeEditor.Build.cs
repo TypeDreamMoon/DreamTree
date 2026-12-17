@@ -23,6 +23,7 @@ public class DreamStateTreeEditor : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			"AIModule",
 			"AssetRegistry",
 			"AssetTools",
 			"ContentBrowser",

@@ -88,6 +88,9 @@ public:
 	/** How many sources were built into assets since the editor started: a write that was only echoed back adds none. */
 	int32 GetRebuildCount() const { return NumRebuilds; }
 
+	/** Write through the watcher so the exported text cannot immediately rebuild its own asset. */
+	bool SaveSource(const FString& FilePath, const FString& Text);
+
 private:
 	void WatchRoots();
 	void UnwatchRoots();
@@ -110,7 +113,6 @@ private:
 	int32 RebuildFiles(const TArray<FString>& FilePaths, bool bNotify, TMap<FString, UStateTree*>* OutBuilt = nullptr);
 	void ShowConflict(UStateTree& Tree, const FString& FilePath, const TArray<FString>& EditorChanges);
 	void CloseConflict(UStateTree& Tree);
-	bool SaveSource(const FString& FilePath, const FString& Text);
 	/** The path the package metadata keeps: relative to the source root the file is under. */
 	FString MakeMetadataSourcePath(const FString& FilePath) const;
 
