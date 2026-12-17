@@ -1,0 +1,7 @@
+BehaviorTree(Name="DreamTreeExamples/BT_Hybrid")
+{
+    Sequence Root {
+        do RunStateTree(StateTree = Path(Game, "DreamTreeExamples/ST_Observe"))
+        do Wait(0.2)
+    }
+}

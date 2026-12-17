@@ -20,6 +20,8 @@
 #include "Lang/DstTemplates.h"
 
 class UStateTree;
+class UBehaviorTree;
+class UBlackboardData;
 
 namespace UE::DreamStateTree::Compiler
 {
@@ -40,6 +42,8 @@ namespace UE::DreamStateTree::Compiler
 		Lang::EDstFileKind Kind = Lang::EDstFileKind::Unknown;
 		/** The asset a `.dtr` makes (`/Game/AI/ST_Brawler.ST_Brawler`); empty for a library or a header that does not read. */
 		FString AssetPath;
+		/** Direct asset references, including parent blackboards. Fully qualified object paths. */
+		TArray<FString> References;
 		/** Resolved paths of the files it #includes directly. */
 		TArray<FString> Includes;
 	};
@@ -78,6 +82,11 @@ namespace UE::DreamStateTree::Compiler
 		/** Filled once generation ran. */
 		TOptional<FDstGenerateResult> Generated;
 
+		/** Native outputs of the additional DreamTree backends. Checking creates no asset. */
+		UBehaviorTree* BehaviorAsset = nullptr;
+		UBlackboardData* BlackboardAsset = nullptr;
+		DREAMSTATETREECOMPILER_API UObject* GetAsset() const;
+
 		bool Succeeded() const { return !Diagnostics.HasErrors(); }
 	};
 
@@ -89,6 +98,11 @@ namespace UE::DreamStateTree::Compiler
 		TArray<FString> Roots;
 		/** Generate into this object path instead of the one the header names (tests, round trips). */
 		FString OverrideAssetPath;
+		/** Opt-in alternate build for a portable Tree. Keeps the declared asset intact. */
+		FString BackendOverride;
+		/** Borrowed within one synchronous check batch. No preview object is saved or registered. */
+		TMap<FString, UBlackboardData*>* CheckBlackboards = nullptr;
+		TMap<FString, Model::FDstTree>* CheckStateTrees = nullptr;
 	};
 
 	/** Checks (and with bGenerate builds) one source file. A `.dth` is checked on its own as far as a library can be. */
@@ -125,8 +139,10 @@ namespace UE::DreamStateTree::Compiler
 	 * (`/Game/AI/ST_Brawler` -> `<project>/DTree/AI/ST_Brawler.dtr`; a plugin mount adds its name:
 	 * `DTree/<Plugin>/AI/ST_Brawler.dtr`).
 	 */
-	DREAMSTATETREECOMPILER_API FString GetDefaultDstDecompilePath(const UStateTree& Asset);
+	DREAMSTATETREECOMPILER_API FString GetDefaultDstDecompilePath(const UObject& Asset);
 
+	DREAMSTATETREECOMPILER_API bool DecompileDstBlackboard(const UBlackboardData& Asset, FString& OutText, Lang::FDstDiagnosticSink& Sink);
+	DREAMSTATETREECOMPILER_API bool DecompileDstBehaviorTree(const UBehaviorTree& Asset, FString& OutText, Lang::FDstDiagnosticSink& Sink);
 	/** `<file>(<line>,<col>): error DSTnnnn: <message>` lines, the form the command line and the corpus print. */
 	DREAMSTATETREECOMPILER_API FString FormatDstDiagnostics(const Lang::FDstDiagnosticSink& Sink);
 	/**

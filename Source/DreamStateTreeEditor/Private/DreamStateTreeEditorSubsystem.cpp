@@ -15,6 +15,7 @@
 #include "HAL/PlatformTime.h"
 #include "IDirectoryWatcher.h"
 #include "Lang/DstSource.h"
+#include "Lang/DstPortable.h"
 #include "Logging/MessageLog.h"
 #include "Logging/TokenizedMessage.h"
 #include "Misc/FileHelper.h"
@@ -306,6 +307,10 @@ void UDreamStateTreeEditorSubsystem::HandleChangedSources(const TArray<FString>&
 		else
 		{
 			Documents.Add(Path, false);
+			for (const FString& Dependent : Index.FindDependents(Path))
+			{
+				Documents.FindOrAdd(NormalizeSourcePath(Dependent), true);
+			}
 		}
 	}
 	if (Documents.IsEmpty() || !GetDefault<UDreamStateTreeEditorSettings>()->bRebuildWhenTextChanges)
@@ -337,6 +342,22 @@ bool UDreamStateTreeEditorSubsystem::AllowSourceRebuild(const FString& FilePath,
 	if (!LoadSourceText(FilePath, Text))
 	{
 		return false;
+	}
+	// Explicit exports are the only write-back path for the new document types. Never
+	// drop unsaved graph edits when a file watcher fires, including through a board.
+	const FDstSourceEntry* Source = Index.FindByFile(FilePath);
+	if (Source && !Source->AssetPath.IsEmpty())
+	{
+		UObject* Existing = FindObject<UObject>(nullptr, *Source->AssetPath);
+		if (Existing && (!Existing->IsA<UStateTree>() || UE::DreamStateTree::Lang::IsDstPortable(Text)))
+		{
+			if (Existing->GetPackage()->IsDirty())
+			{
+				Notify(LOCTEXT("TreeDirty", "The asset has unsaved edits. Save or export the changes before rebuilding."), false, true);
+				return false;
+			}
+			return true;
+		}
 	}
 	UStateTree* Tree = FindLoadedTree(FilePath);
 	if (!Tree)
@@ -451,16 +472,19 @@ int32 UDreamStateTreeEditorSubsystem::RebuildFiles(const TArray<FString>& FilePa
 	--RebuildDepth;
 
 	int32 NumBuilt = 0;
-	UStateTree* FirstBuilt = nullptr;
+	UObject* FirstBuilt = nullptr;
 	for (const FDstFileResult& Result : Results)
 	{
 		const FString ResultPath = NormalizeSourcePath(Result.FilePath);
-		UStateTree* Tree = Result.Generated.IsSet() ? Result.Generated->Asset : nullptr;
-		if (Tree && Result.Succeeded())
+		UObject* Asset = Result.GetAsset();
+		if (Asset && Result.Succeeded())
 		{
 			++NumBuilt;
 			++NumRebuilds;
-			FirstBuilt = FirstBuilt ? FirstBuilt : Tree;
+			FirstBuilt = FirstBuilt ? FirstBuilt : Asset;
+		}
+		if (UStateTree* Tree = Cast<UStateTree>(Asset); Tree && Result.Succeeded())
+		{
 			// What was edited in the editor is gone with the rebuild.
 			EditedTrees.Remove(Tree);
 			LastRefusals.Remove(Tree);
@@ -489,8 +513,8 @@ int32 UDreamStateTreeEditorSubsystem::RebuildFiles(const TArray<FString>& FilePa
 		else
 		{
 			const bool bAll = NumBuilt == Results.Num();
-			Notify(bAll ? FText::Format(LOCTEXT("RebuiltAll", "Rebuilt {0} StateTree(s) from their sources"), NumBuilt)
-				: FText::Format(LOCTEXT("RebuiltSome", "Rebuilt {0} of {1} StateTrees; the rest have errors."), NumBuilt, Results.Num()), bAll, !bAll);
+			Notify(bAll ? FText::Format(LOCTEXT("RebuiltAll", "Rebuilt {0} asset(s) from their sources"), NumBuilt)
+				: FText::Format(LOCTEXT("RebuiltSome", "Rebuilt {0} of {1} assets; the rest have errors."), NumBuilt, Results.Num()), bAll, !bAll);
 		}
 	}
 	return NumBuilt;
@@ -531,7 +555,7 @@ UStateTree* UDreamStateTreeEditorSubsystem::FindOwningTree(UObject* Object)
 	}
 	FString Text;
 	FString SourcePath;
-	return GetDstGeneratedText(*Tree, Text, SourcePath) ? Tree : nullptr;
+	return GetDstGeneratedText(*Tree, Text, SourcePath) && !UE::DreamStateTree::Lang::IsDstPortable(Text) ? Tree : nullptr;
 }
 
 void UDreamStateTreeEditorSubsystem::OnObjectTransacted(UObject* Object, const FTransactionObjectEvent& Event)
@@ -618,6 +642,9 @@ bool UDreamStateTreeEditorSubsystem::WriteBack(UStateTree& Tree)
 	}
 	EditedTrees.Remove(&Tree);
 
+	// A portable tree lowers into synthetic StateTree states. They have no editable
+	// counterparts in the source; never replace that source with a native projection.
+	if (UE::DreamStateTree::Lang::IsDstPortable(Text)) { return false; }
 	// The file changed since the two were last in step: writing now would undo that change.
 	FString Base;
 	FString BaseSourcePath;

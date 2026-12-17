@@ -23,6 +23,14 @@ public class DreamStateTreeCompiler : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			"AIModule",
+			"AIGraph",
+			"InputCore",
+			"NavigationSystem",
+			"GameplayTasks",
+			"BehaviorTreeEditor",
+			"GameplayStateTreeModule",
+			"SlateCore",
 			"PropertyBindingUtils",
 			"PropertyBindingUtilsEditor",
 			"UnrealEd",

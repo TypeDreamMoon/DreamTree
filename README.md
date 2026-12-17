@@ -1,15 +1,20 @@
-# DreamStateTree
+# DreamTree
 
-StateTrees written as text, for Unreal Engine 5.8.
+Write StateTrees, Behavior Trees and Blackboards as text for Unreal Engine 5.8. Existing StateTree documents
+keep their original semantics. The repository and editor brand are DreamTree. The plugin ID, module names,
+commandlet, automation prefix and existing worktree paths stay DreamStateTree for project compatibility.
 
-A `.dtr` file describes one StateTree. DreamStateTree builds it into an ordinary `UStateTree` asset, writes existing assets out
-as text, and, while the editor runs, writes the edits you make in the StateTree editor back into the text. The text is the
-source of truth: a build turns it into the asset, and each later build replaces that asset's content with what the text says.
-
-| File | Document | Builds |
+| File | Document | Output |
 |---|---|---|
-| `.dtr` | `StateTree(...)` | a StateTree asset |
-| `.dth` | `StateTreeLibrary(...)` | nothing; a library of templates, subtrees and tag prefixes that other files `#include` |
+| .dtr | StateTree(...) | Native UStateTree with editor write-back |
+| .dtr | Tree(..., Backend=StateTree) | UStateTree lowered from sequences and selectors |
+| .dtr | Tree(..., Backend=BehaviorTree) | UBehaviorTree with native graph |
+| .dtr | BehaviorTree(...) | Native UBehaviorTree with blackboard bindings, services and decorators |
+| .dtr | Blackboard(...) | Native UBlackboardData with optional parent |
+| .dth | StateTreeLibrary(...) | Templates and subtrees for the native StateTree language |
+
+See [Choosing a backend](Docs/Backends.md) and the [working examples](Examples/DualBackend).
+Use Tools/dtree.ps1 for all modes. Tools/dst.ps1 remains available.
 
 Sources live in a `DTree/` folder: the project's, and the `DTree/` of every enabled plugin that has one.
 
@@ -56,7 +61,7 @@ Beta, version 0.1.0. Unreal Engine 5.8 only.
   request. See [Docs/WriteBack.md](Docs/WriteBack.md).
 - The canonical formatter, templates and `#include`, libraries with shared subtrees, and coded diagnostics with hints.
 
-The plugin has **no runtime module**. The assets it builds are plain StateTrees; a packaged game does not need the plugin.
+The plugin has **no runtime module**. The assets it builds are native UE assets; a packaged game does not need the plugin.
 
 ## Requirements
 
@@ -175,6 +180,28 @@ templates' game modules and StateTree assets copied from the engine as a corpus 
 repository, and neither is anything of a working project). Parameters: `-HostDir`, `-Branch`, `-EngineAssociation`,
 `-EngineRoot`, `-CorpusDir`, `-RefreshCorpus`. The test schema and nodes in `Source/DreamStateTreeTests/Private/Fixtures/` stand
 in for a game's own and exercise the extension layers ([Docs/Extending.md](Docs/Extending.md)).
+
+### Skill state machine probe
+
+The host template includes [DstSkillProbe](Tools/TestHost/Template/Plugins/DstSkillProbe), a separate uncooked plugin
+that depends on GameplayAbilities. A fresh host gets it automatically. For an older host, copy the template's
+`Plugins/DstSkillProbe` into the host's `Plugins/` and carry over the GameplayAbilities settings in
+`Config/DefaultGame.ini`. Run the following from the DreamStateTree repository with the test host as the project.
+
+```powershell
+./Tools/dst.ps1 test -Filter DreamStateTree.Behavior.Skill.
+```
+
+Expect 21 tests in the report. One exercises GAS directly. Ten replays run against
+[Sword.dtr](Tools/TestHost/Template/Plugins/DstSkillProbe/Tests/Sword.dtr), then run again on a tree rebuilt from its
+decompiled text. The tests check the active leaf, action instance, ability specs, input consumption, charges and
+presentation notifications. They use a game world, a real ability system component, a single buffered command and
+scripted millisecond timestamps. Animation completion is injected and no camera or montage is played.
+
+The important split is between a request and the action it might replace. A hold task observes the actor's current
+ability. Leaving that state to try a branch does not cancel it. Only after a successful GAS commit does the actor
+replace the old ability and the input handler consume the command and notify presentation. A rejected branch can
+rejoin the same instance or enter recovery if the old ability was already lost.
 
 ## Documentation
 

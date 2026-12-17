@@ -6,6 +6,8 @@
 #include "DstDriver.h"
 
 #include "DstDriverPrivate.h"
+#include "DstPortableBackend.h"
+#include "DstValues.h"
 #include "HAL/FileManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Lang/DstParser.h"
@@ -144,6 +146,58 @@ namespace UE::DreamStateTree::Compiler::DriverPrivate
 
 		const Lang::FDstSourceText Source(OutEntry.FilePath, MoveTemp(Text));
 		Lang::FDstDiagnosticSink Sink(OutEntry.FilePath);
+		if (IsDstBlackboard(Source) || Lang::IsDstPortable(Source.GetText()))
+		{
+			OutEntry.Kind = Lang::EDstFileKind::StateTree;
+			Lang::FDstPortableTree Tree;
+			if (IsDstBlackboard(Source))
+			{
+				if (!ReadDstBlackboardHeader(Source, Tree.Name, Tree.Blackboard, Sink)) { return false; }
+			}
+			else if (!Lang::ParseDstPortable(Source, Tree, Sink)) { return false; }
+
+			OutEntry.AssetPath = DstOutputPath(Tree.Name);
+			// A native RunStateTree task depends on the referenced asset even when its
+			// argument also contains parameter overrides. Ignore comments and unrelated fields.
+			for (const Lang::FDstPortableNode& Node : Tree.Nodes)
+			{
+				if (Node.Kind != TEXT("Task") || (Node.Name != TEXT("RunStateTree") && Node.Name != TEXT("BTTask_RunStateTree"))) { continue; }
+				Lang::FDstDiagnosticSink Ignore;
+				const auto Expression = Lang::ParseDstExpression(Lang::FDstSourceText(OutEntry.FilePath,
+					TEXT("RunStateTree(") + Node.Arguments + TEXT(")")), Ignore);
+				const auto* Call = Expression ? Expression->As<Lang::FDstCallExpr>() : nullptr;
+				if (!Call) { continue; }
+				for (const auto& Arg : Call->Args)
+				{
+					if (!Arg || !Arg->Value || (Arg->IsNamed() && Arg->Name != TEXT("StateTree") && Arg->Name != TEXT("StateTreeRef"))) { continue; }
+					const Lang::FDstExpr* Value = Arg->Value.Get();
+					FString Path;
+					if (!TryGetDstAssetPath(*Value, Path))
+					{
+						if (const auto* WithParameters = Value->As<Lang::FDstCallExpr>()) { Value = WithParameters->Callee.Get(); }
+						if (!Value) { continue; }
+						if (const auto* Literal = Value->As<Lang::FDstLiteralExpr>(); Literal && Literal->LiteralKind == Lang::EDstLiteralKind::String)
+						{
+							Path = Literal->Text;
+						}
+						else if (!TryGetDstAssetPath(*Value, Path))
+						{
+							TArray<FString> Words;
+							if (!Lang::TryGetDstPath(*Value, Words) || Words.Num() != 1) { continue; }
+							Path = Words[0];
+						}
+					}
+					OutEntry.References.AddUnique(Path.Contains(TEXT("/")) ? DstOutputPath(Path) : Path);
+				}
+			}
+			if (!Tree.Blackboard.IsEmpty())
+			{
+				const FString Reference = Tree.Blackboard.Contains(TEXT("/")) ? DstOutputPath(Tree.Blackboard)
+					: ToDstObjectPath(FPaths::GetPath(OutEntry.AssetPath) / Tree.Blackboard);
+				OutEntry.References.Add(Reference);
+			}
+			return !OutEntry.AssetPath.IsEmpty();
+		}
 		Lang::FDstParseOptions ParseOptions;
 		ParseOptions.bKeepTrivia = false;
 		const TUniquePtr<Lang::FDstFile> File = Lang::ParseDst(Source, Sink, ParseOptions);
@@ -330,10 +384,14 @@ namespace UE::DreamStateTree::Compiler
 		while (!Frontier.IsEmpty())
 		{
 			const FString Current = Frontier.Pop(EAllowShrinking::No);
+			const FDstSourceEntry* Parent = FindByFile(Current);
 			for (const FDstSourceEntry& Entry : Entries)
 			{
+				const bool bReferences = Parent && !Parent->AssetPath.IsEmpty() && Entry.References.ContainsByPredicate(
+					[Parent](const FString& Ref) { return Ref.Equals(Parent->AssetPath, ESearchCase::IgnoreCase)
+						|| (!Ref.Contains(TEXT("/")) && Ref.Equals(FPackageName::ObjectPathToObjectName(Parent->AssetPath), ESearchCase::IgnoreCase)); });
 				if (Reached.Contains(Entry.FilePath.ToLower())
-					|| !Entry.Includes.ContainsByPredicate([&Current](const FString& Include) { return Include.Equals(Current, ESearchCase::IgnoreCase); }))
+					|| !(bReferences || Entry.Includes.ContainsByPredicate([&Current](const FString& Include) { return Include.Equals(Current, ESearchCase::IgnoreCase); })))
 				{
 					continue;
 				}

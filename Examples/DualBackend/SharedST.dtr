@@ -1,0 +1,10 @@
+Tree(Name="DreamTreeExamples/ST_Patrol", Backend=StateTree, Schema=Component)
+{
+    Selector Root {
+        Sequence Patrol {
+            do Wait(0.3)
+            do Wait(0.5)
+        }
+        do Wait(1)
+    }
+}
