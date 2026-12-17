@@ -19,13 +19,14 @@ bool UDstSkillInput::ReadyFor(FName Action) const
 		return false;
 	}
 
-	// Intersect this step with the input lifetime and the half-open action window. A slow frame
-	// can cross both window edges. An input pressed at the closing edge is too late.
+	// A slow frame can cross both window edges. Only the first crossing can be sampled
+	// retrospectively. On a retry, resources became available now, not on the previous step.
 	const int32 Open = Action == TEXT("Dodge") ? 520 : 420;
 	const int32 Close = Action == TEXT("Dodge") ? 800 : 620;
 	const bool bInitial = Action == TEXT("Attack1");
-	const int32 First = FMath::Max3(Previous, Pressed, Fighter->Started + (bInitial ? 0 : Open));
-	return First <= Fighter->Now && First < Pressed + 180 && (bInitial || First < Fighter->Started + Close);
+	const int32 First = FMath::Max(Pressed, Fighter->Started + (bInitial ? 0 : Open));
+	const int32 At = First > Previous ? First : Fighter->Now;
+	return At <= Fighter->Now && At < Pressed + 180 && (bInitial || At < Fighter->Started + Close);
 }
 
 bool UDstSkillInput::Request(FName Action)
