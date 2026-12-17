@@ -36,6 +36,7 @@ namespace UE::DreamStateTree::Compiler::CommandletPrivate
 	{
 		EDstCommandletMode Mode = EDstCommandletMode::Build;
 		bool bNoSave = false;
+		FString Backend;
 		bool bWrite = false;
 		bool bVerify = false;
 		bool bStdout = false;
@@ -206,6 +207,10 @@ namespace UE::DreamStateTree::Compiler::CommandletPrivate
 					bRootsGiven = true;
 					AppendDstListValue(Value, GivenRoots);
 				}
+				else if (Key == TEXT("Backend"))
+				{
+					Run.Backend = Value;
+				}
 				else if (Key == TEXT("Asset"))
 				{
 					AppendDstListValue(Value, Run.Assets);
@@ -286,6 +291,12 @@ namespace UE::DreamStateTree::Compiler::CommandletPrivate
 		if (NumModes > 1)
 		{
 			Run.Fail(TEXT("Give at most one of -Build, -Check, -Format and -Decompile."));
+			return false;
+		}
+		if (!Run.Backend.IsEmpty() && (!Run.File.EndsWith(TEXT(".dtr")) ||
+			(Run.Mode != EDstCommandletMode::Build && Run.Mode != EDstCommandletMode::Check)))
+		{
+			Run.Fail(TEXT("-Backend requires one Tree source via -File and either build or check."));
 			return false;
 		}
 		if (Run.bWrite && Run.bVerify)
@@ -471,6 +482,7 @@ namespace UE::DreamStateTree::Compiler::CommandletPrivate
 		FDstBuildOptions Options;
 		Options.bGenerate = bBuild;
 		Options.bSave = !Run.bNoSave;
+		Options.BackendOverride = Run.Backend;
 		Options.Roots = Run.Roots;
 
 		// The driver builds a tree after the trees it links to, whatever order the files come in.

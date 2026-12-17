@@ -98,6 +98,8 @@ namespace UE::DreamStateTree::Compiler
 		TArray<FString> Roots;
 		/** Generate into this object path instead of the one the header names (tests, round trips). */
 		FString OverrideAssetPath;
+		/** Opt-in alternate build for a portable Tree. Keeps the declared asset intact. */
+		FString BackendOverride;
 		/** Borrowed within one synchronous check batch. No preview object is saved or registered. */
 		TMap<FString, UBlackboardData*>* CheckBlackboards = nullptr;
 		TMap<FString, Model::FDstTree>* CheckStateTrees = nullptr;

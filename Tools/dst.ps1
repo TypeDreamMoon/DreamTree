@@ -69,6 +69,7 @@ param(
     [switch]$NoSave,
     [switch]$Force,
     [switch]$Raw,
+    [ValidateSet('StateTree', 'BehaviorTree')][string]$Backend,
     [switch]$Markers
 )
 
@@ -302,6 +303,7 @@ function Invoke-Commandlet {
     }
     if ($sourceFile) { $arguments += Format-Switch 'File' $sourceFile }
     if ($Root) { $arguments += Format-Switch 'Root' (($Root | ForEach-Object { $_.TrimEnd('\') }) -join ',') }
+    if ($Backend) { $arguments += Format-Switch 'Backend' $Backend }
     if ($Write) { $arguments += '-Write' }
     if ($Verify) { $arguments += '-Verify' }
     foreach ($a in @($Asset)) { if ($a) { $arguments += Format-Switch 'Asset' $a } }

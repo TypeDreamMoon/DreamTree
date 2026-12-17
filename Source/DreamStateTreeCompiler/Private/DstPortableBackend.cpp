@@ -35,8 +35,13 @@ namespace UE::DreamStateTree::Compiler
 	{
 		const Lang::FDstSourceText& Source = Result.Unit->MainSource;
 		const bool bBoard = IsDstBlackboard(Source);
-		if (!bBoard && !Lang::IsDstPortable(Source.GetText())) { return false; }
 		auto& Sink = Result.Diagnostics;
+		if (!bBoard && !Lang::IsDstPortable(Source.GetText()))
+		{
+			if (Options.BackendOverride.IsEmpty()) { return false; }
+			Sink.Error(TEXT("DST9105"), {}, TEXT("Only Tree documents support a backend override."));
+			return true;
+		}
 		Lang::FDstPortableTree Tree;
 		if (bBoard)
 		{
@@ -45,7 +50,24 @@ namespace UE::DreamStateTree::Compiler
 		}
 		else if (!Lang::ParseDstPortable(Source, Tree, Sink)) { return true; }
 
-		const FString Path = Options.OverrideAssetPath.IsEmpty() ? DstOutputPath(Tree.Name) : DriverPrivate::ToDstObjectPath(Options.OverrideAssetPath);
+		FString Name = Tree.Name;
+		if (!Options.BackendOverride.IsEmpty())
+		{
+			const bool bBehavior = Options.BackendOverride.Equals(TEXT("BehaviorTree"), ESearchCase::IgnoreCase);
+			if (bBoard || Tree.bNativeBehaviorTree || (!bBehavior && !Options.BackendOverride.Equals(TEXT("StateTree"), ESearchCase::IgnoreCase)))
+			{
+				Sink.Error(TEXT("DST9105"), Tree.Span, TEXT("Only Tree documents accept -Backend StateTree or -Backend BehaviorTree."));
+				return true;
+			}
+			if ((!bBehavior && !Tree.Blackboard.IsEmpty()) || (bBehavior && Tree.Schema != TEXT("Component")))
+			{
+				Sink.Error(TEXT("DST9106"), Tree.Span, TEXT("The requested backend cannot preserve the declared Blackboard or Schema."));
+				return true;
+			}
+			Tree.Backend = bBehavior ? TEXT("BehaviorTree") : TEXT("StateTree");
+			Name += bBehavior ? TEXT("_BT") : TEXT("_ST");
+		}
+		const FString Path = Options.OverrideAssetPath.IsEmpty() ? DstOutputPath(Name) : DriverPrivate::ToDstObjectPath(Options.OverrideAssetPath);
 		const FString Package = FPackageName::ObjectPathToPackageName(Path);
 		if (Path.IsEmpty() || (!FPackageName::IsValidLongPackageName(Package) && !Package.StartsWith(TEXT("/Temp/")))
 			|| FPackageName::GetShortName(Package) != FPackageName::ObjectPathToObjectName(Path))
