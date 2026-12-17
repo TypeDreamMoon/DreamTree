@@ -16,9 +16,12 @@
 #include "BehaviorTree/Tasks/BTTask_Wait.h"
 #include "BehaviorTree/ValueOrBBKey.h"
 #include "Components/StateTreeAIComponentSchema.h"
+#include "DstLowerPrivate.h"
+#include "DstPortableBackend.h"
 #include "DstValues.h"
 #include "Lang/DstParser.h"
 #include "Lang/DstPrinter.h"
+#include "Misc/PackageName.h"
 #include "StateTree.h"
 #include "StateTreeReference.h"
 #include "UObject/UObjectHash.h"
@@ -153,6 +156,77 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 			return true;
 		}
 
+		// On a clean checkout a check batch has no UStateTree yet. Prefer the freshly
+		// checked declaration to any older asset at the same path, including its parameters.
+		bool CheckStateReference(const FDstExpr& Expr, const TMap<FString, Model::FDstTree>& Trees,
+			bool& bHandled, FDstSpan Span, FDstDiagnosticSink& Sink)
+		{
+			FString Path;
+			const FDstCallExpr* Overrides = TryGetDstAssetPath(Expr, Path) ? nullptr : Expr.As<FDstCallExpr>();
+			const FDstExpr* Asset = Overrides ? Overrides->Callee.Get() : &Expr;
+			if (!Asset) return Sink.Error(TEXT("DST9307"), Span, TEXT("Expected a StateTree reference."));
+			if (!TryGetDstAssetPath(*Asset, Path))
+			{
+				if (const FDstNameExpr* Name = Asset->As<FDstNameExpr>()) Path = Name->Name;
+				else if (const FDstLiteralExpr* Literal = Asset->As<FDstLiteralExpr>(); Literal && Literal->LiteralKind == EDstLiteralKind::String)
+				{
+					Path = Literal->Text;
+				}
+				else return true;
+			}
+
+			const Model::FDstTree* Target = nullptr;
+			if (Path.Contains(TEXT("/")))
+			{
+				Target = Trees.Find(DstOutputPath(Path).ToLower());
+			}
+			else
+			{
+				for (const auto& Pair : Trees)
+				{
+					if (!FPackageName::ObjectPathToObjectName(Pair.Key).Equals(Path, ESearchCase::IgnoreCase)) continue;
+					if (Target)
+					{
+						return Sink.Error(TEXT("DST9306"), Span, TEXT("Ambiguous RunStateTree target. Use Path(Game, \"Folder/Tree\")."));
+					}
+					Target = &Pair.Value;
+				}
+			}
+			if (!Target) return true; // External references still use the normal asset resolver.
+			bHandled = true;
+			const UClass* Schema = FindObject<UClass>(nullptr, *Target->SchemaClass);
+			if (!Schema || !Schema->IsChildOf(UStateTreeAIComponentSchema::StaticClass()))
+			{
+				return Sink.Error(TEXT("DST9305"), Span, TEXT("RunStateTree requires a StateTree using the AIComponent schema."));
+			}
+			if (!Overrides) return true;
+			if (Overrides->Meta) return Sink.Error(TEXT("DST9307"), Span, TEXT("StateTree references cannot contain node settings."));
+
+			Lowering::FParamSet Parameters;
+			Parameters.Params = Target->Parameters;
+			FString Error;
+			if (!Parameters.Build(Error)) return Sink.Error(TEXT("DST9307"), Span, Error);
+			TSet<FString> Assigned;
+			int32 Next = 0;
+			for (const FDstArgumentPtr& Arg : Overrides->Args)
+			{
+				FString Name = Arg->Name;
+				if (!Arg->IsNamed() && Parameters.Params.IsValidIndex(Next)) Name = Parameters.Params[Next++].Name;
+				const FProperty* Field = Parameters.Find(Name) ? Parameters.FindProperty(Name) : nullptr;
+				if (!Field || Assigned.Contains(Name) || Arg->bOutput || !Arg->Value)
+				{
+					return Sink.Error(TEXT("DST9307"), Span, FString::Printf(TEXT("Invalid or duplicate StateTree parameter '%s'."), *Name));
+				}
+				Assigned.Add(Name);
+				FString Text;
+				if (!DstLiteralToExportText(*Arg->Value, *Field, {}, Text, Error))
+				{
+					return Sink.Error(TEXT("DST9307"), Span, FString::Printf(TEXT("StateTree parameter '%s': %s"), *Name, *Error));
+				}
+			}
+			return true;
+		}
+
 		bool CheckKeys(UBTNode& Node, const UBlackboardData* Blackboard, FDstSpan Span, FDstDiagnosticSink& Sink)
 		{
 			for (TFieldIterator<FStructProperty> It(Node.GetClass()); It; ++It)
@@ -181,7 +255,7 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 		}
 	}
 
-	UBTNode* MakeNode(const FDstPortableNode& Source, UBehaviorTree& Preview, FDstDiagnosticSink& Sink)
+	UBTNode* MakeNode(const FDstPortableNode& Source, UBehaviorTree& Preview, const FDstBuildOptions& Options, FDstDiagnosticSink& Sink)
 	{
 		UClass* Class = ResolveNode(Source);
 		if (!Class || Class->IsChildOf(UBTTask_RunBehavior::StaticClass()))
@@ -213,6 +287,7 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 			return nullptr;
 		}
 		TSet<FProperty*> Assigned;
+		bool bCheckedReference = false;
 		for (int32 Index = 0; Index < Call->Args.Num(); ++Index)
 		{
 			const FDstArgument& Arg = *Call->Args[Index];
@@ -225,6 +300,19 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 				return nullptr;
 			}
 			Assigned.Add(Field);
+			if (Node->IsA<UBTTask_RunStateTree>() && Field->GetFName() == TEXT("StateTreeRef"))
+			{
+				if (FDstLiteralExpr* Literal = Arg.Value->As<FDstLiteralExpr>();
+					Literal && Literal->LiteralKind == EDstLiteralKind::String && Literal->Text.Contains(TEXT("/")))
+				{
+					Literal->Text = DstOutputPath(Literal->Text);
+				}
+				if (!Options.bGenerate && Options.CheckStateTrees)
+				{
+					if (!CheckStateReference(*Arg.Value, *Options.CheckStateTrees, bCheckedReference, SourceSpan(Arg.Value->Span), Sink)) return nullptr;
+					if (bCheckedReference) continue;
+				}
+			}
 			FString Error;
 			if (!ApplyValue(*Field, *Node, *Arg.Value, Preview.BlackboardAsset, Error))
 			{
@@ -233,7 +321,7 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 			}
 		}
 
-		if (Node->IsA<UBTTask_RunStateTree>())
+		if (Node->IsA<UBTTask_RunStateTree>() && !bCheckedReference)
 		{
 			const FProperty* Field = Class->FindPropertyByName(TEXT("StateTreeRef"));
 			const UStateTree* Tree = Field->ContainerPtrToValuePtr<FStateTreeReference>(Node)->GetStateTree();

@@ -31,6 +31,7 @@ namespace UE::DreamStateTree::Compiler
 		{
 			const FDstPortableTree& Tree;
 			FDstDiagnosticSink& Sink;
+			const FDstBuildOptions& Options;
 			TStrongObjectPtr<UBehaviorTree> Preview{NewObject<UBehaviorTree>()};
 			TArray<TStrongObjectPtr<UBTNode>> Nodes;
 
@@ -42,7 +43,7 @@ namespace UE::DreamStateTree::Compiler
 					return Sink.Error(TEXT("DST9310"), Tree.Span, TEXT("Invalid, shared or excessively deep BehaviorTree node."));
 				}
 				const FDstPortableNode& Source = Tree.Nodes[Index];
-				Nodes[Index].Reset(MakeNode(Source, *Preview, Sink));
+				Nodes[Index].Reset(MakeNode(Source, *Preview, Options, Sink));
 				UBTNode* Instance = Nodes[Index].Get();
 				if (!Instance) return false;
 
@@ -175,7 +176,7 @@ namespace UE::DreamStateTree::Compiler
 			return Sink.Error(TEXT("DST9315"), Tree.Span, FString::Printf(TEXT("Invalid BehaviorTree asset path '%s'."), *ObjectPath));
 		}
 
-		PortableBT::FPlan Plan{Tree, Sink};
+		PortableBT::FPlan Plan{Tree, Sink, Options};
 		if (!Tree.Blackboard.IsEmpty())
 		{
 			const FString Ref = DstOutputPath(Tree.Blackboard.Contains(TEXT("/"))
