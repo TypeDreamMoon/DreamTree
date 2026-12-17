@@ -1,10 +1,16 @@
 // Copyright DreamMoon. All Rights Reserved.
 
+#include "AIController.h"
 #include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BehaviorTreeComponent.h"
 #include "BehaviorTree/Tasks/BTTask_RunStateTree.h"
 #include "Compiler/DstCompilerTestSupport.h"
+#include "Engine/World.h"
+#include "Fixtures/DstTestExecutionLog.h"
+#include "GameFramework/Pawn.h"
 #include "Misc/ScopeExit.h"
 #include "StateTreeReference.h"
+#include "Tests/AutomationCommon.h"
 #include "UObject/UnrealType.h"
 
 namespace UE::DreamStateTree::Tests::RunStateTree
@@ -117,6 +123,89 @@ namespace UE::DreamStateTree::Tests::RunStateTree
 		const auto WrongSchema = Batch(false);
 		TestTrue(TEXT("Current source schema wins over an old compiled target"),
 			WrongSchema.Num() == 2 && WrongSchema[1].Diagnostics.FirstError() && WrongSchema[1].Diagnostics.FirstError()->Code == TEXT("DST9305"));
+		return !HasAnyErrors();
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDstHybridExecutionTest, "DreamStateTree.Compiler.Portable.BehaviorTree.HybridExecution",
+		EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+	bool FDstHybridExecutionTest::RunTest(const FString& Parameters)
+	{
+		const FString Folder = TEXT("DreamStateTreeTests/Generated/Hybrid_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		const FString Sources = FPaths::ProjectDir() / TEXT("DTree");
+		TArray<FString> Objects;
+		FExecutionLog& Log = FExecutionLog::Get();
+		ON_SCOPE_EXIT
+		{
+			Log.Reset();
+			for (int32 Index = Objects.Num() - 1; Index >= 0; --Index)
+			{
+				if (UObject* Asset = FindObject<UObject>(nullptr, *Objects[Index]))
+				{
+					UPackage* Package = Asset->GetPackage();
+					FAssetRegistryModule::AssetDeleted(Asset);
+					UE::StateTree::Compiler::RenameObjectToTransientPackage(Asset);
+					Package->SetDirtyFlag(false);
+				}
+			}
+		};
+		FTestWorldWrapper World;
+		if (!TestTrue(TEXT("Create game world"), World.CreateTestWorld(EWorldType::Game))
+			|| !TestNotNull(TEXT("Create AI system"), World.GetTestWorld()->CreateAISystem())) return false;
+		AAIController* Controller = World.GetTestWorld()->SpawnActor<AAIController>();
+		APawn* Pawn = World.GetTestWorld()->SpawnActor<APawn>();
+		if (!TestNotNull(TEXT("AI controller"), Controller) || !TestNotNull(TEXT("Pawn"), Pawn)) return false;
+		Controller->Possess(Pawn);
+		UBehaviorTreeComponent* Brain = NewObject<UBehaviorTreeComponent>(Controller);
+		Controller->BrainComponent = Brain;
+		Brain->RegisterComponent();
+		if (!TestTrue(TEXT("AIComponent context"), Brain->GetAIOwner() == Controller && Controller->GetPawn() == Pawn)) return false;
+
+		auto Build = [&](const FString& Name, const FString& Text)
+		{
+			Objects.Add(TEXT("/Game/") + Folder / Name + TEXT(".") + Name);
+			return Compiler::BuildDstText(Sources / (Name + TEXT(".dtr")), Text,
+				CompilerSupport::MakeBuildOptions(Sources, true, Objects.Last()));
+		};
+		for (const bool bCancel : {false, true})
+		{
+			const FString Child = bCancel ? TEXT("ST_Hold") : TEXT("ST_Return");
+			const auto ST = Build(Child, FString::Printf(TEXT("Tree(Name=\"AI/Child\", Backend=StateTree, Schema=AIComponent) ")
+				TEXT("{ Sequence Root { do Wait(0.06) do DstDualProbe(Label = \"Nested\", Outcome = %s) } }"),
+				bCancel ? TEXT("Hold") : TEXT("Success")));
+			if (!TestTrue(TEXT("Build AI tree: ") + CompilerSupport::DescribeErrors(ST.Diagnostics), ST.Succeeded() && ST.GetAsset())) return false;
+			const auto BT = Build(bCancel ? TEXT("BT_Stop") : TEXT("BT_Return"),
+				FString::Printf(TEXT("BehaviorTree(Name=\"AI/Parent\") { Sequence Parent { ")
+					TEXT("do DstDualProbe(Label = \"Before\") do RunStateTree(StateTree = Path(Game, \"%s\")) ")
+					TEXT("do DstDualProbe(Label = \"After\") } }"), *(Folder / Child)));
+			if (!TestTrue(TEXT("Build behavior parent: ") + CompilerSupport::DescribeErrors(BT.Diagnostics),
+				BT.Succeeded() && BT.BehaviorAsset)) return false;
+
+			// Only tick the native BT. The RunStateTree task must supply both context objects,
+			// tick the child's delay and propagate either its success or the parent's stop.
+			Log.Reset();
+			Brain->StartTree(*BT.BehaviorAsset, EBTExecutionMode::SingleRun);
+			int32 Ticks = 0;
+			while (Brain->IsRunning() && Ticks < 80)
+			{
+				Brain->TickComponent(0.01f, LEVELTICK_All, nullptr);
+				++Ticks;
+				if (Ticks == 3) TestEqual(TEXT("Parent waits for the child delay"), Log.ToString(), FString(TEXT("Before: Success\n")));
+				if (bCancel && Log.Contains(TEXT("Nested"), TEXT("Hold"))) break;
+			}
+			TestTrue(TEXT("Delay crosses multiple BT ticks"), Ticks >= 5 && Ticks < 80);
+			TestEqual(TEXT("Only the held child is still active"), Brain->IsRunning(), bCancel);
+			if (bCancel)
+			{
+				TestEqual(TEXT("No parent continuation before stop"), Log.ToString(), FString(TEXT("Before: Success\nNested: Hold\n")));
+			}
+			if (Brain->IsRunning()) Brain->StopTree(EBTStopMode::Safe);
+			TestFalse(TEXT("Behavior tree stopped"), Brain->IsRunning());
+			const FString Expected = bCancel ? TEXT("Before: Success\nNested: Hold\nNested: Abort\n")
+				: TEXT("Before: Success\nNested: Success\nAfter: Success\n");
+			TestEqual(TEXT("Parent and child trace"), Log.ToString(), Expected);
+			AddInfo(FString::Printf(TEXT("RunStateTree (%d BT ticks)\n%s"), Ticks, *Log.ToString()));
+		}
 		return !HasAnyErrors();
 	}
 }
