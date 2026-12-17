@@ -1,0 +1,5 @@
+Blackboard(Name="DreamTreeExamples/BB_Senses")
+{
+    Actor Target;
+    Bool Disabled;
+}

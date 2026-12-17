@@ -1,0 +1,12 @@
+BehaviorTree(Name="DreamTreeExamples/BT_Chase", Blackboard=BB_Combat)
+{
+    Selector Root {
+        Sequence Chase {
+            service DefaultFocus(Key = Target)
+            do MoveTo(Key = Target, AcceptableRadius = BB.Range) {
+                decorator Blackboard(Key = Disabled, BasicOperation = NotSet)
+            }
+        }
+        do Wait(0.5)
+    }
+}

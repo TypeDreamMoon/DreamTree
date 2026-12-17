@@ -1,0 +1,5 @@
+Blackboard(Name="DreamTreeExamples/BB_Combat", Parent="BB_Senses")
+{
+    Float Range;
+    Vector Destination;
+}

@@ -1,0 +1,8 @@
+StateTree(Name="DreamTreeExamples/ST_Observe", Schema=AIComponent)
+{
+    State Observe {
+        do Delay(0.1)
+        -> TreeSucceeded on Succeeded
+        -> TreeFailed on Failed
+    }
+}
