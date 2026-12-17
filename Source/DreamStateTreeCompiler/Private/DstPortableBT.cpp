@@ -2,7 +2,6 @@
 
 #include "DstPortableBackend.h"
 #include "DstPortableBTNodes.h"
-#include "DstDriverPrivate.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "BehaviorTree/BehaviorTree.h"
@@ -169,7 +168,7 @@ namespace UE::DreamStateTree::Compiler
 		const FString PackageName = FPackageName::ObjectPathToPackageName(ObjectPath);
 		const FString Name = FPackageName::ObjectPathToObjectName(ObjectPath);
 		FString Filename;
-		if (!FPackageName::IsValidObjectPath(ObjectPath) || Name != FPackageName::GetLongPackageAssetName(PackageName) ||
+		if (ObjectPath.Len() >= NAME_SIZE || !FPackageName::IsValidObjectPath(ObjectPath) || Name != FPackageName::GetLongPackageAssetName(PackageName) ||
 			(Options.bSave && Options.bGenerate && !FPackageName::TryConvertLongPackageNameToFilename(
 				PackageName, Filename, FPackageName::GetAssetPackageExtension())))
 		{
@@ -179,11 +178,11 @@ namespace UE::DreamStateTree::Compiler
 		PortableBT::FPlan Plan{Tree, Sink};
 		if (!Tree.Blackboard.IsEmpty())
 		{
-			FString Ref = Tree.Blackboard;
-			if (!Ref.StartsWith(TEXT("/"))) Ref = FPackageName::GetLongPackagePath(PackageName) / Ref;
-			Ref = DriverPrivate::ToDstObjectPath(Ref);
-			UBlackboardData* Blackboard = Options.CheckBlackboards ? Options.CheckBlackboards->FindRef(Ref.ToLower()) : nullptr;
-			if (!Blackboard && FPackageName::IsValidObjectPath(Ref))
+			const FString Ref = DstOutputPath(Tree.Blackboard.Contains(TEXT("/"))
+				? Tree.Blackboard : FPackageName::GetLongPackagePath(PackageName) / Tree.Blackboard);
+			UBlackboardData* Blackboard = !Options.bGenerate && Options.CheckBlackboards
+				? Options.CheckBlackboards->FindRef(Ref.ToLower()) : nullptr;
+			if (!Blackboard && Ref.Len() < NAME_SIZE && FPackageName::IsValidObjectPath(Ref))
 			{
 				Blackboard = LoadObject<UBlackboardData>(nullptr, *Ref, nullptr, LOAD_NoWarn | LOAD_Quiet);
 			}

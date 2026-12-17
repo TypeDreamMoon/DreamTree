@@ -108,6 +108,11 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 						const FDstNameExpr* Root = Member->Object->As<FDstNameExpr>();
 						if (Root && (Root->Name == TEXT("BB") || Root->Name == TEXT("Blackboard")))
 						{
+							if (Member->Member.Len() >= NAME_SIZE)
+							{
+								Error = TEXT("The blackboard key is too long.");
+								return false;
+							}
 							const FName Name(*Member->Member);
 							const UBlackboardKeyType* Type = KeyType(Blackboard, Name);
 							if (!Type || !Binding->IsCompatibleType(Type))
@@ -189,11 +194,22 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 		if (Node->IsA<UBTCompositeNode>() && !Source.Name.IsEmpty()) Node->NodeName = Source.Name;
 
 		FDstDiagnosticSink Local;
-		const FDstExprPtr Expr = ParseDstExpression(FDstSourceText(Sink.GetFilePath(), TEXT("Node(") + Source.Arguments + TEXT(")")), Local);
+		const FString Prefix = TEXT("Node(");
+		const FDstExprPtr Expr = ParseDstExpression(FDstSourceText(Sink.GetFilePath(), Prefix + Source.Arguments + TEXT(")")), Local);
+		auto SourceSpan = [&](FDstSpan Span)
+		{
+			if (Source.ArgumentsSpan.IsEmpty()) return Source.Span;
+			Span.Offset += Source.ArgumentsSpan.Offset - Prefix.Len();
+			if (Span.Line == 1) Span.Column += Source.ArgumentsSpan.Column - 1 - Prefix.Len();
+			Span.Line += Source.ArgumentsSpan.Line - 1;
+			return Span;
+		};
 		const FDstCallExpr* Call = Expr ? Expr->As<FDstCallExpr>() : nullptr;
 		if (!Call || Local.HasErrors() || Call->Meta)
 		{
-			Sink.Error(TEXT("DST9301"), Source.Span, Local.FirstError() ? Local.FirstError()->Message : TEXT("Invalid BehaviorTree argument list."));
+			const FDstDiagnostic* Error = Local.FirstError();
+			Sink.Error(TEXT("DST9301"), Error ? SourceSpan(Error->Span) : Source.Span,
+				Error ? Error->Message : TEXT("Invalid BehaviorTree argument list."));
 			return nullptr;
 		}
 		TSet<FProperty*> Assigned;
@@ -201,18 +217,18 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 		{
 			const FDstArgument& Arg = *Call->Args[Index];
 			const FString Name = FieldName(*Node, Arg, Index);
-			FProperty* Field = Class->FindPropertyByName(FName(*Name));
-			if (!Field && !Name.IsEmpty()) Field = Class->FindPropertyByName(FName(*(TEXT("b") + Name)));
-			if (!Field || !IsEditable(*Field) || Assigned.Contains(Field) || Arg.bOutput || !Arg.Value)
+			FProperty* Field = Name.Len() < NAME_SIZE ? Class->FindPropertyByName(FName(*Name)) : nullptr;
+			if (!Field && !Name.IsEmpty() && Name.Len() < NAME_SIZE - 1) Field = Class->FindPropertyByName(FName(*(TEXT("b") + Name)));
+			if (!Field || !IsEditable(*Field) || Field->ArrayDim != 1 || Assigned.Contains(Field) || Arg.bOutput || !Arg.Value)
 			{
-				Sink.Error(TEXT("DST9302"), Source.Span, FString::Printf(TEXT("Unknown, duplicate or unsupported argument '%s' on '%s'."), *Arg.Name, *Source.Name));
+				Sink.Error(TEXT("DST9302"), SourceSpan(Arg.Span), FString::Printf(TEXT("Unknown, duplicate or unsupported argument '%s' on '%s'."), *Arg.Name, *Source.Name));
 				return nullptr;
 			}
 			Assigned.Add(Field);
 			FString Error;
 			if (!ApplyValue(*Field, *Node, *Arg.Value, Preview.BlackboardAsset, Error))
 			{
-				Sink.Error(TEXT("DST9303"), Source.Span, FString::Printf(TEXT("%s.%s: %s"), *Source.Name, *Name, *Error));
+				Sink.Error(TEXT("DST9303"), SourceSpan(Arg.Value->Span), FString::Printf(TEXT("%s.%s: %s"), *Source.Name, *Name, *Error));
 				return nullptr;
 			}
 		}
