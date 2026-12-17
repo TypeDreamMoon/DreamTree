@@ -319,3 +319,115 @@ namespace UE::DreamStateTree::Compiler
 		return !Options.bSave || Save(*Asset, Board.Span, Sink);
 	}
 }
+
+namespace UE::DreamStateTree::Compiler::BlackboardPrivate
+{
+	static bool DescribeType(const UBlackboardKeyType& Key, FKeyDecl& Decl, Lang::FDstDiagnosticSink& Sink)
+	{
+		const FKeyKind* Kind = Kinds().FindByPredicate([&](const FKeyKind& K) { return K.Class == Key.GetClass(); });
+		if (!Kind)
+		{
+			return Sink.Error(TEXT("DST9440"), {}, FString::Printf(TEXT("Key '%s' has unsupported type '%s'."), *Decl.Name, *Key.GetClass()->GetPathName()));
+		}
+		Decl.Type = Kind->Name;
+
+		// Only the type parameter may differ from the engine defaults. Reject custom initial values
+		// rather than silently resetting them on the next build.
+		FName Parameter;
+		if (Decl.Type == TEXT("Object") || Decl.Type == TEXT("Class"))
+		{
+			Parameter = TEXT("BaseClass");
+			const UClass* Base = Decl.Type == TEXT("Object")
+				? CastChecked<UBlackboardKeyType_Object>(&Key)->BaseClass.Get()
+				: CastChecked<UBlackboardKeyType_Class>(&Key)->BaseClass.Get();
+			if (!Base)
+			{
+				return Sink.Error(TEXT("DST9441"), {}, FString::Printf(TEXT("Key '%s' is missing its base class."), *Decl.Name));
+			}
+			if (Decl.Type == TEXT("Object") && Base == AActor::StaticClass())
+			{
+				Decl.Type = TEXT("Actor");
+			}
+			else if (Base != UObject::StaticClass())
+			{
+				Decl.TypePath = Base->GetPathName();
+			}
+		}
+		else if (const auto* Enum = Cast<UBlackboardKeyType_Enum>(&Key))
+		{
+			Parameter = TEXT("EnumType");
+			if (!Enum->EnumType || !FitsByte(*Enum->EnumType))
+			{
+				return Sink.Error(TEXT("DST9442"), {}, FString::Printf(TEXT("Key '%s' needs an enum with byte-sized values."), *Decl.Name));
+			}
+			Decl.TypePath = Enum->EnumType->GetPathName();
+		}
+		else if (const auto* Struct = Cast<UBlackboardKeyType_Struct>(&Key))
+		{
+			Parameter = TEXT("DefaultValue");
+			const UScriptStruct* Type = Struct->DefaultValue.GetScriptStruct();
+			FInstancedStruct Initial;
+			Initial.InitializeAs(Type);
+			if (!Type || Type->GetStructureSize() > MAX_uint16 || Initial != Struct->DefaultValue)
+			{
+				return Sink.Error(TEXT("DST9443"), {}, FString::Printf(TEXT("Key '%s' needs a supported struct with its default value."), *Decl.Name));
+			}
+			Decl.TypePath = Type->GetPathName();
+		}
+
+		const UObject* Default = Kind->Class->GetDefaultObject();
+		for (TFieldIterator<FProperty> It(Kind->Class); It; ++It)
+		{
+			if (It->GetFName() != Parameter && !It->HasAnyPropertyFlags(CPF_Transient) && !It->Identical_InContainer(&Key, Default))
+			{
+				return Sink.Error(TEXT("DST9444"), {}, FString::Printf(TEXT("Key '%s' has a non-default '%s' that the text cannot express."), *Decl.Name, *It->GetName()));
+			}
+		}
+		return true;
+	}
+}
+
+namespace UE::DreamStateTree::Compiler
+{
+	bool ExtractDstBlackboard(const UBlackboardData& Asset, FString& OutText, Lang::FDstDiagnosticSink& Sink)
+	{
+		using namespace BlackboardPrivate;
+		if (Asset.GetClass() != UBlackboardData::StaticClass())
+		{
+			return Sink.Error(TEXT("DST9445"), {}, TEXT("Blackboard subclasses cannot be represented as native Blackboard documents."));
+		}
+
+		FBoard Board;
+		Board.Name = Asset.GetPackage() == GetTransientPackage() ? Asset.GetName() : Asset.GetPackage()->GetName();
+		Board.Name.RemoveFromStart(TEXT("/Game/"));
+		if (Asset.Parent)
+		{
+			Board.Parent = Asset.Parent->GetPathName();
+		}
+		for (const FBlackboardEntry& Entry : Asset.Keys)
+		{
+			FKeyDecl& Key = Board.Keys.AddDefaulted_GetRef();
+			Key.Name = Entry.EntryName.ToString();
+			if (!Entry.KeyType || Key.Name.Contains(TEXT("`")) || Key.Name.Contains(TEXT("\n")) || Key.Name.Contains(TEXT("\r")))
+			{
+				return Sink.Error(TEXT("DST9446"), {}, FString::Printf(TEXT("Key '%s' has an unprintable name or no type."), *Key.Name));
+			}
+			Key.bSynced = Entry.bInstanceSynced;
+			if (!Entry.EntryCategory.IsNone())
+			{
+				Key.Category = Entry.EntryCategory.ToString();
+			}
+			Key.Description = Entry.EntryDescription;
+			if (!DescribeType(*Entry.KeyType, Key, Sink))
+			{
+				return false;
+			}
+		}
+		if (!CheckKeys(Board, Asset.GetPathName(), Asset.Parent.Get(), Sink))
+		{
+			return false;
+		}
+		OutText = Print(Board);
+		return true;
+	}
+}
