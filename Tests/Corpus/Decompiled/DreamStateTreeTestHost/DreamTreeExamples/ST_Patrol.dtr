@@ -1,0 +1,13 @@
+StateTree(Name="DreamTreeExamples/ST_Patrol", Schema=Component)
+{
+    State Root {
+        -> TreeSucceeded on Succeeded
+        -> TreeFailed on Failed
+        State Patrol {
+            -> Next on Failed
+            State Wait   { do Delay(0.3)  -> Next on Succeeded }
+            State Wait_2 { do Delay(0.5) }
+        }
+        State Wait { do Delay() }
+    }
+}
