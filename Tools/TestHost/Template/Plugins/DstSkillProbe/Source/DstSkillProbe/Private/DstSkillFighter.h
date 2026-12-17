@@ -16,6 +16,7 @@ class UDstProbeAbility : public UGameplayAbility
 
 public:
 	UDstProbeAbility();
+	void FinishNormally();
 	virtual bool CheckCost(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* Info,
 		FGameplayTagContainer* RelevantTags) const override;
 	virtual void ApplyCost(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* Info,
@@ -56,5 +57,5 @@ public:
 	bool bLosePrevious = false;
 
 private:
-	void Replace(FName Next);
+	void Replace(FName Next, bool bCompleted = false);
 };

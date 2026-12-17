@@ -2,6 +2,7 @@
 
 #include "DstSkillFighter.h"
 
+#include "AbilitySystemComponent.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/AutomationCommon.h"
@@ -16,6 +17,11 @@ bool FDstSkillAbilityTest::RunTest(const FString& Parameters)
 	ADstSkillFighter* Fighter = World.GetTestWorld()->SpawnActor<ADstSkillFighter>();
 	if (!TestNotNull(TEXT("Spawn fighter"), Fighter)) { return false; }
 	Fighter->GrantActions();
+	TArray<FGameplayAbilitySpecHandle> Finished;
+	const FDelegateHandle Listener = Fighter->Abilities->OnAbilityEnded.AddLambda([&Finished](const FAbilityEndedData& Data)
+	{
+		if (!Data.bWasCancelled) { Finished.Add(Data.AbilitySpecHandle); }
+	});
 	TestTrue(TEXT("Start light"), Fighter->TryStart(TEXT("Attack1")));
 	const int32 First = Fighter->Generation;
 	Fighter->bDrainOnHeavy = true;
@@ -32,5 +38,8 @@ bool FDstSkillAbilityTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Late completion ignored"), Fighter->Complete(First));
 	TestTrue(TEXT("New spec still active"), Fighter->IsActive(TEXT("Heavy")));
 	TestTrue(TEXT("Finish heavy"), Fighter->Complete(Fighter->Generation));
+	Fighter->Abilities->OnAbilityEnded.Remove(Listener);
+	TestEqual(TEXT("Only the final action ended normally"), Finished.Num(), 1);
+	TestTrue(TEXT("GAS reported heavy completion"), Finished.Contains(Fighter->Specs.FindChecked(TEXT("Heavy"))));
 	return true;
 }

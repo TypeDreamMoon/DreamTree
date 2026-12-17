@@ -37,6 +37,7 @@ bool UDstSkillInput::Request(FName Action)
 
 	++Consumed;
 	Command = NAME_None;
+	OnActionCommitted.ExecuteIfBound(Action, Fighter->Generation);
 	return true;
 }
 

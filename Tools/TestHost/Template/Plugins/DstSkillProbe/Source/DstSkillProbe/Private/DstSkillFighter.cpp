@@ -54,6 +54,11 @@ void UDstProbeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle, const 
 	// Remain active until the animation completion signal or an interrupt.
 }
 
+void UDstProbeAbility::FinishNormally()
+{
+	EndAbility(GetCurrentAbilitySpecHandle(), GetCurrentActorInfo(), GetCurrentActivationInfo(), false, false);
+}
+
 ADstSkillFighter::ADstSkillFighter()
 {
 	Abilities = CreateDefaultSubobject<UAbilitySystemComponent>(TEXT("Abilities"));
@@ -87,7 +92,7 @@ bool ADstSkillFighter::TryStart(FName Action)
 	return true;
 }
 
-void ADstSkillFighter::Replace(FName Next)
+void ADstSkillFighter::Replace(FName Next, bool bCompleted)
 {
 	const FName Previous = Current;
 	Current = Next;
@@ -96,7 +101,15 @@ void ADstSkillFighter::Replace(FName Next)
 	// Invalidate callbacks before cancellation can call back into the actor.
 	if (IsActive(Previous))
 	{
-		Abilities->CancelAbilityHandle(Specs.FindChecked(Previous));
+		const FGameplayAbilitySpecHandle Handle = Specs.FindChecked(Previous);
+		if (bCompleted)
+		{
+			CastChecked<UDstProbeAbility>(Abilities->FindAbilitySpecFromHandle(Handle)->GetPrimaryInstance())->FinishNormally();
+		}
+		else
+		{
+			Abilities->CancelAbilityHandle(Handle);
+		}
 	}
 }
 
@@ -111,6 +124,6 @@ bool ADstSkillFighter::Complete(int32 Instance)
 	{
 		return false;
 	}
-	Replace(TEXT("Idle"));
+	Replace(TEXT("Idle"), /*bCompleted*/ true);
 	return true;
 }

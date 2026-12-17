@@ -26,6 +26,9 @@ public:
 	int32 Previous = 0;
 	int32 Consumed = 0;
 	int32 Attempts = 0;
+	// Presentation listens at this boundary, after both the ability and the input are committed.
+	DECLARE_DELEGATE_TwoParams(FActionCommitted, FName, int32);
+	FActionCommitted OnActionCommitted;
 
 	void Press(FName Input, int32 Timestamp);
 	bool ReadyFor(FName Action) const;

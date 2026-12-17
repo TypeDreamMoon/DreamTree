@@ -101,6 +101,14 @@ bool FDstSkillTreeTest::RunTest(const FString& Command)
 	Fighter->GrantActions();
 	TStrongObjectPtr<UDstSkillInput> Input(NewObject<UDstSkillInput>(Fighter));
 	Input->Fighter = Fighter;
+	TArray<FName> Cues;
+	Input->OnActionCommitted.BindLambda([&](FName Action, int32 Instance)
+	{
+		Cues.Add(Action);
+		TestEqual(TEXT("Cue belongs to current action instance"), Instance, Fighter->Generation);
+		TestTrue(TEXT("Ability active before cue"), Fighter->IsActive(Action));
+		TestTrue(TEXT("Input consumed before cue"), Input->Command.IsNone() && Input->Consumed == Cues.Num());
+	});
 	FStateTreeInstanceData Storage;
 	FStateTreeExecutionContext Context(*Fighter, *Tree, Storage);
 	Context.SetContextDataByName(TEXT("Input"), FStateTreeDataView(Input.Get()));
@@ -112,10 +120,11 @@ bool FDstSkillTreeTest::RunTest(const FString& Command)
 	{
 		const TArray<FName> Active = Context.GetActiveStateNames();
 		const FName Leaf = Active.IsEmpty() ? NAME_None : Active.Last();
-		const FString Sample = FString::Printf(TEXT("%d ms | tree=%s action=%s #%d | attempts=%d consumed=%d commits=%d rejected=%d charges=%d"),
+		const FString Sample = FString::Printf(TEXT("%d ms | tree=%s action=%s #%d | attempts=%d consumed=%d commits=%d rejected=%d charges=%d cues=%d"),
 			Fighter->Now, *Leaf.ToString(), *Fighter->Current.ToString(), Fighter->Generation, Input->Attempts, Input->Consumed,
-			Fighter->Commits, Fighter->Rejections, Fighter->Charges);
+			Fighter->Commits, Fighter->Rejections, Fighter->Charges, Cues.Num());
 		AddInfo(Sample);
+		TestEqual(Sample + TEXT(" one cue per commit"), Cues.Num(), Fighter->Commits);
 		TestEqual(Sample + TEXT(" leaf"), Leaf, Expected);
 		TestEqual(Sample + TEXT(" action"), Fighter->Current, Expected);
 		for (const auto& Spec : Fighter->Specs)
@@ -242,6 +251,7 @@ bool FDstSkillTreeTest::RunTest(const FString& Command)
 		TestEqual(TEXT("Heavy still buffered"), Input->Command, FName("Heavy"));
 		TestEqual(TEXT("Not consumed on rejection"), Input->Consumed, 1);
 		TestEqual(TEXT("No stamina charged on rejection"), Fighter->Charges, 0);
+		TestFalse(TEXT("No early presentation on rejected heavy"), Cues.Contains(TEXT("Heavy")));
 		Step(430, TEXT("Attack1"));
 		TestEqual(TEXT("Do not retry without resources"), Input->Attempts, 2);
 		Fighter->Stamina = 1;
@@ -249,6 +259,7 @@ bool FDstSkillTreeTest::RunTest(const FString& Command)
 		TestEqual(TEXT("One charge on successful retry"), Fighter->Charges, 1);
 		TestEqual(TEXT("No double activation"), Fighter->Commits, 2);
 		TestEqual(TEXT("Consume only on success"), Input->Consumed, 2);
+		TestTrue(TEXT("Heavy presentation only after successful retry"), Cues.Num() == 2 && Cues.Last() == TEXT("Heavy"));
 	}
 	else if (Parameters == TEXT("LostPrevious"))
 	{
@@ -267,6 +278,7 @@ bool FDstSkillTreeTest::RunTest(const FString& Command)
 		AddError(TEXT("Unknown skill replay: ") + Parameters);
 	}
 	Context.Stop();
+	Input->OnActionCommitted.Unbind();
 	Fighter->Interrupt(TEXT("Idle"));
 	return !HasAnyErrors();
 }
