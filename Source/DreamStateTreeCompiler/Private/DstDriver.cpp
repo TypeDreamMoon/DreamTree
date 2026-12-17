@@ -6,6 +6,7 @@
 #include "DstDriver.h"
 
 #include "DstDriverPrivate.h"
+#include "DstPortableBackend.h"
 #include "DstExtract.h"
 #include "DstRaise.h"
 #include "DstValues.h"
@@ -187,6 +188,7 @@ namespace UE::DreamStateTree::Compiler
 
 		const TArray<FString> Roots = DriverPrivate::GetEffectiveRoots(Options.Roots);
 
+		if (TryBuildDstAdditional(Result, Options)) { return Result; }
 		Unit.Main = Lang::ParseDst(Unit.MainSource, Sink);
 		{
 			Lang::FDstFileSystemIncludeLoader Loader(Roots);
@@ -265,24 +267,14 @@ namespace UE::DreamStateTree::Compiler
 
 		TArray<FDstFileResult> Results;
 
-		if (!Options.bGenerate)
-		{
-			for (const FString& Tree : Trees)
-			{
-				Results.Add(BuildDstFile(Tree, Options));
-			}
-			for (const FString& Library : LonelyLibraries)
-			{
-				Results.Add(BuildDstFile(Library, Options));
-			}
-			return Results;
-		}
-
 		// Who links whom: a tree is built after the trees whose assets it links.
 		struct FNode
 		{
 			FString File;
 			FString AssetName;
+			FString ObjectPath;
+			TArray<FString> References;
+			bool bDuplicate = false;
 			TSet<FString> Linked;
 			TArray<int32> Dependencies;
 		};
@@ -296,14 +288,27 @@ namespace UE::DreamStateTree::Compiler
 			if (DriverPrivate::ReadDstSourceEntry(Node.File, Roots, Entry) && !Entry.AssetPath.IsEmpty())
 			{
 				Node.AssetName = FPackageName::ObjectPathToObjectName(Entry.AssetPath).ToLower();
+				Node.ObjectPath = Entry.AssetPath.ToLower();
+				Node.References = MoveTemp(Entry.References);
 			}
 			Node.Linked = DriverPrivate::ReadLinkedAssetNames(Node.File, Roots);
+			for (const FString& Ref : Node.References)
+			{
+				// Bare RunStateTree names use the same global lookup as native linked StateTrees.
+				if (!Ref.Contains(TEXT("/"))) { Node.Linked.Add(Ref.ToLower()); }
+			}
 		}
 		for (int32 From = 0; From < Nodes.Num(); ++From)
 		{
 			for (int32 To = 0; To < Nodes.Num(); ++To)
 			{
-				if (From != To && !Nodes[To].AssetName.IsEmpty() && Nodes[From].Linked.Contains(Nodes[To].AssetName))
+				if (From == To || Nodes[To].ObjectPath.IsEmpty()) { continue; }
+				if (Nodes[From].ObjectPath == Nodes[To].ObjectPath)
+				{
+					Nodes[From].bDuplicate = true;
+				}
+				if (Nodes[From].Linked.Contains(Nodes[To].AssetName)
+					|| Nodes[From].References.ContainsByPredicate([&](const FString& Ref) { return Ref.Equals(Nodes[To].ObjectPath, ESearchCase::IgnoreCase); }))
 				{
 					Nodes[From].Dependencies.Add(To);
 				}
@@ -358,13 +363,41 @@ namespace UE::DreamStateTree::Compiler
 			}
 		}
 
+		TMap<FString, UBlackboardData*> PreviewBoards;
+		FDstBuildOptions Batch = Options;
+		TMap<FString, Model::FDstTree> CheckedTrees;
+		if (!Batch.bGenerate)
+		{
+			Batch.CheckBlackboards = &PreviewBoards;
+			Batch.CheckStateTrees = &CheckedTrees;
+		}
+		TSet<int32> Failed;
 		FDstBuildOptions CheckOnly = Options;
 		CheckOnly.bGenerate = false;
 		for (const TArray<int32>& Component : Components)
 		{
 			if (Component.Num() == 1)
 			{
-				Results.Add(BuildDstFile(Nodes[Component[0]].File, Options));
+				const int32 Id = Component[0];
+				const FNode& Node = Nodes[Id];
+				const bool bBlocked = Node.Dependencies.ContainsByPredicate([&](int32 Dep) { return Failed.Contains(Dep); });
+				if (bBlocked || Node.bDuplicate)
+				{
+					FDstFileResult Result;
+					Result.FilePath = Node.File;
+					Result.Diagnostics = Lang::FDstDiagnosticSink(Node.File);
+					DriverPrivate::AddFileError(Result, Node.bDuplicate ? TEXT("DST9103") : TEXT("DST9104"),
+						Node.bDuplicate ? FString::Printf(TEXT("Multiple documents target %s."), *Node.ObjectPath)
+						: FString(TEXT("A required asset failed in this batch. Fix its source first.")));
+					Results.Add(MoveTemp(Result));
+				}
+				else { Results.Add(BuildDstFile(Node.File, Batch)); }
+				const FDstFileResult& Latest = Results.Last();
+				if (!Latest.Succeeded()) { Failed.Add(Id); }
+				else if (!Batch.bGenerate && Latest.Lowered.IsSet() && !Node.ObjectPath.IsEmpty())
+				{
+					CheckedTrees.Add(Node.ObjectPath, Latest.Lowered->Tree);
+				}
 				continue;
 			}
 
@@ -377,6 +410,7 @@ namespace UE::DreamStateTree::Compiler
 			Names.Sort();
 			for (const int32 Member : Component)
 			{
+				Failed.Add(Member);
 				FDstFileResult Result = BuildDstFile(Nodes[Member].File, CheckOnly);
 				DriverPrivate::AddFileError(Result, TEXT("DST6009"),
 					FString::Printf(TEXT("These trees link each other in a circle, so none of them can be built first: %s."), *FString::Join(Names, TEXT(", "))),
@@ -400,6 +434,23 @@ namespace UE::DreamStateTree::Compiler
 		const FString Path = DriverPrivate::NormalizeDstPath(FilePath);
 		const Lang::FDstSourceText Source(Path, Text);
 		Lang::FDstDiagnosticSink Local(Path);
+		if (IsDstBlackboard(Source) || Lang::IsDstPortable(Text))
+		{
+			OutText.Reset();
+			if (IsDstBlackboard(Source))
+			{
+				FormatDstBlackboard(Source, OutText, Local);
+			}
+			else
+			{
+				Lang::FDstPortableTree Tree;
+				if (Lang::ParseDstPortable(Source, Tree, Local)) { OutText = Lang::PrintDstPortable(Tree); }
+			}
+			const bool bValid = !Local.HasErrors() && !OutText.IsEmpty();
+			if (!bValid) { OutText.Reset(); }
+			Sink.Append(MoveTemp(Local));
+			return bValid;
+		}
 		const TUniquePtr<Lang::FDstFile> File = Lang::ParseDst(Source, Local);
 		const bool bFailed = Local.HasErrors() || !File;
 		Sink.Append(MoveTemp(Local));
@@ -437,7 +488,7 @@ namespace UE::DreamStateTree::Compiler
 	// Decompiling
 	// ------------------------------------------------------------------------------------------
 
-	FString GetDefaultDstDecompilePath(const UStateTree& Asset)
+	FString GetDefaultDstDecompilePath(const UObject& Asset)
 	{
 		// `/Game/AI/ST_Brawler` -> `AI/ST_Brawler`; any other mount keeps its name: `/MyPlugin/AI/ST` -> `MyPlugin/AI/ST`.
 		FString Package = Asset.GetPackage()->GetName();

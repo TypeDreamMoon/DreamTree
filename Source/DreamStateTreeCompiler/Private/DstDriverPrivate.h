@@ -15,6 +15,7 @@ namespace UE::DreamStateTree::Compiler::DriverPrivate
 	 * `..` collapsed, no trailing slash. The include loader resolves to the same spelling, so paths from either compare equal.
 	 */
 	FString NormalizeDstPath(const FString& Path);
+	TArray<FString> GetEffectiveRoots(const TArray<FString>& OptionRoots);
 
 	/** The roots as the driver compares them: normalised, without duplicates. */
 	TArray<FString> NormalizeDstRoots(TConstArrayView<FString> Roots);
