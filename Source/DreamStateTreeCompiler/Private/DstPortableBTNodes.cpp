@@ -229,4 +229,71 @@ namespace UE::DreamStateTree::Compiler::PortableBT
 		}
 		return CheckKeys(*Node, Preview.BlackboardAsset, Source.Span, Sink) ? Node : nullptr;
 	}
+
+	bool ReadNode(const UBTNode& Instance, FDstPortableNode& Out, FDstDiagnosticSink& Sink)
+	{
+		const UClass* Class = Instance.GetClass();
+		if (Class == UBTComposite_Sequence::StaticClass()) Out.Kind = TEXT("Sequence");
+		else if (Class == UBTComposite_Selector::StaticClass()) Out.Kind = TEXT("Selector");
+		else if (Instance.IsA<UBTTaskNode>()) Out.Kind = TEXT("Task");
+		else if (Instance.IsA<UBTDecorator>()) Out.Kind = TEXT("Decorator");
+		else if (Instance.IsA<UBTService>()) Out.Kind = TEXT("Service");
+
+		const bool bComposite = Instance.IsA<UBTCompositeNode>();
+		Out.Name = bComposite ? Instance.GetNodeName() : Class->GetName();
+		if (!bComposite) Out.Name.RemoveFromStart(TEXT("BT") + Out.Kind + TEXT("_"));
+		if (ResolveNode(Out) != Class || Instance.IsA<UBTTask_RunBehavior>())
+		{
+			return Sink.Error(TEXT("DST9321"), {}, FString::Printf(TEXT("Cannot represent BehaviorTree node class '%s'."), *Class->GetPathName()));
+		}
+
+		TArray<FString> Args;
+		for (TFieldIterator<FProperty> It(Class); It; ++It)
+		{
+			const FProperty& Field = **It;
+			if (!IsEditable(Field)) continue;
+			if (bComposite && Field.GetFName() == TEXT("NodeName")) continue;
+			const UObject* Default = Class->GetDefaultObject();
+			const FProperty* Value = &Field;
+			const void* Container = &Instance;
+			FString Name = Field.GetName();
+			if (Instance.IsA<UBTTask_Wait>() && Name == TEXT("WaitTime")) Name = TEXT("Duration");
+
+			if (const FStructProperty* Struct = CastField<FStructProperty>(&Field))
+			{
+				if (Struct->Struct == FBlackboardKeySelector::StaticStruct())
+				{
+					const FBlackboardKeySelector* Key = Struct->ContainerPtrToValuePtr<FBlackboardKeySelector>(&Instance);
+					if (Key->SelectedKeyName.IsNone() && Key->IsNone()) continue;
+					if (Name == TEXT("BlackboardKey")) Name = TEXT("Key");
+					Args.Add(Name + TEXT(" = ") + QuoteDstName(Key->SelectedKeyName.ToString()));
+					continue;
+				}
+				if (Struct->Struct->IsChildOf(FValueOrBlackboardKeyBase::StaticStruct()))
+				{
+					const FValueOrBlackboardKeyBase* Binding = Struct->ContainerPtrToValuePtr<FValueOrBlackboardKeyBase>(&Instance);
+					if (!Binding->GetKey().IsNone())
+					{
+						Args.Add(Name + TEXT(" = BB.") + QuoteDstName(Binding->GetKey().ToString()));
+						continue;
+					}
+					Container = Binding;
+					Value = Struct->Struct->FindPropertyByName(TEXT("DefaultValue"));
+				}
+			}
+			if (Field.Identical_InContainer(&Instance, Default)) continue;
+			if (!Value || bComposite || Field.ArrayDim != 1)
+			{
+				return Sink.Error(TEXT("DST9322"), {}, FString::Printf(TEXT("Cannot represent modified property '%s.%s'."), *Out.Name, *Name));
+			}
+			const FDstExprPtr Literal = DstExportTextToLiteral(DstExportDefault(*Value, Container), *Value, {});
+			if (!Literal)
+			{
+				return Sink.Error(TEXT("DST9323"), {}, FString::Printf(TEXT("Cannot export '%s.%s' as a literal."), *Out.Name, *Name));
+			}
+			Args.Add(Name + TEXT(" = ") + PrintDstExpr(*Literal));
+		}
+		Out.Arguments = FString::Join(Args, TEXT(", "));
+		return true;
+	}
 }
