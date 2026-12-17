@@ -13,6 +13,8 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "StateTree.h"
+#include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BlackboardData.h"
 #include "UObject/Package.h"
 
 #include <stdio.h>
@@ -478,10 +480,10 @@ namespace UE::DreamStateTree::Compiler::CommandletPrivate
 		for (const FDstFileResult& Result : Results)
 		{
 			Run.Report(Result.Diagnostics);
-			if (bBuild && Result.Succeeded() && Result.Generated.IsSet() && Result.Generated->Asset)
+			if (bBuild && Result.Succeeded() && Result.GetAsset())
 			{
 				++NumGenerated;
-				UE_LOG(LogDreamStateTreeCommandlet, Display, TEXT("Generated %s from %s"), *Result.Generated->Asset->GetPathName(), *Result.FilePath);
+				UE_LOG(LogDreamStateTreeCommandlet, Display, TEXT("Generated %s from %s"), *Result.GetAsset()->GetPathName(), *Result.FilePath);
 			}
 		}
 
@@ -619,13 +621,15 @@ namespace UE::DreamStateTree::Compiler::CommandletPrivate
 			Filter.PackagePaths.Add(FName(*Under));
 			Filter.bRecursivePaths = true;
 			Filter.ClassPaths.Add(UStateTree::StaticClass()->GetClassPathName());
+			Filter.ClassPaths.Add(UBehaviorTree::StaticClass()->GetClassPathName());
+			Filter.ClassPaths.Add(UBlackboardData::StaticClass()->GetClassPathName());
 			Filter.bRecursiveClasses = true;
 			TArray<FAssetData> Found;
 			Registry.GetAssets(Filter, Found);
 			Found.Sort([](const FAssetData& A, const FAssetData& B) { return A.PackageName.LexicalLess(B.PackageName); });
 			if (Found.IsEmpty())
 			{
-				Run.Fail(FString::Printf(TEXT("Nothing to decompile under %s: no StateTree asset."), *Under));
+				Run.Fail(FString::Printf(TEXT("Nothing to decompile under %s: no StateTree, BehaviorTree or Blackboard asset."), *Under));
 			}
 			for (const FAssetData& Asset : Found)
 			{
@@ -650,10 +654,10 @@ namespace UE::DreamStateTree::Compiler::CommandletPrivate
 		int32 NumUnchanged = 0;
 		for (const FString& ObjectPath : ObjectPaths)
 		{
-			const UStateTree* Tree = LoadObject<UStateTree>(nullptr, *ObjectPath);
-			if (!Tree)
+			const UObject* Tree = LoadObject<UObject>(nullptr, *ObjectPath);
+			if (!Tree || !(Tree->IsA<UStateTree>() || Tree->IsA<UBehaviorTree>() || Tree->IsA<UBlackboardData>()))
 			{
-				Run.Fail(FString::Printf(TEXT("Cannot load a StateTree asset at %s."), *ObjectPath));
+				Run.Fail(FString::Printf(TEXT("Cannot load a tree or blackboard asset at %s."), *ObjectPath));
 				continue;
 			}
 
@@ -673,7 +677,9 @@ namespace UE::DreamStateTree::Compiler::CommandletPrivate
 			Lang::FDstDiagnosticSink Sink(ObjectPath);
 			FString Decompiled;
 			const int32 ErrorsBefore = Run.NumErrors;
-			const bool bDecompiled = DecompileDstAsset(*Tree, Options, Decompiled, Sink);
+			const bool bDecompiled = Tree->IsA<UBehaviorTree>() ? DecompileDstBehaviorTree(*CastChecked<UBehaviorTree>(Tree), Decompiled, Sink)
+				: Tree->IsA<UBlackboardData>() ? DecompileDstBlackboard(*CastChecked<UBlackboardData>(Tree), Decompiled, Sink)
+				: DecompileDstAsset(*CastChecked<UStateTree>(Tree), Options, Decompiled, Sink);
 			Run.Report(Sink);
 			if (!bDecompiled || Sink.HasErrors() || Decompiled.IsEmpty())
 			{
