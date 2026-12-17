@@ -1,0 +1,17 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "DreamStateTree skill probe",
+	"Description": "Uncooked test-host fixture for skill transitions with real gameplay abilities.",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Modules": [
+		{ "Name": "DstSkillProbe", "Type": "UncookedOnly", "LoadingPhase": "Default" }
+	],
+	"Plugins": [
+		{ "Name": "DreamStateTree", "Enabled": true },
+		{ "Name": "StateTree", "Enabled": true },
+		{ "Name": "GameplayAbilities", "Enabled": true }
+	]
+}
