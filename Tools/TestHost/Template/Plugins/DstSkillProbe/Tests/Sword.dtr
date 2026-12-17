@@ -1,0 +1,83 @@
+// Probe the boundary between selecting a transition and committing a gameplay ability.
+// The actor owns the live ability. An attempt may fail and re-enter the same action without restarting it.
+StateTree(Name="DstSkillProbe/Sword", Schema=SkillProbe)
+{
+    Tags = { DstSkillProbe.Event; }
+
+    State Root {
+        State Alive {
+            -> Dead on Death [ Priority = Critical ]
+            -> Hit on HitTaken [ Priority = High ]
+
+            State Idle {
+                do HoldAction("Idle")
+                -> TryFirst on Tick if ReadyFor("Attack1")
+            }
+            State TryFirst {
+                do TryAction("Attack1")
+                -> Attack1 on Succeeded
+                -> Idle on Failed
+            }
+            State Attack1 {
+                do HoldAction("Attack1")
+                -> TryDodge on Tick if ReadyFor("Dodge")
+                -> TryHeavy on Tick if ReadyFor("Heavy")
+                -> TrySecond on Tick if ReadyFor("Attack2")
+                -> Idle on Succeeded
+                -> Recover on Failed
+            }
+            State TrySecond {
+                do TryAction("Attack2")
+                -> Attack2 on Succeeded
+                -> Attack1 on Failed
+            }
+            State Attack2 {
+                do HoldAction("Attack2")
+                -> TryThird on Tick if ReadyFor("Attack3")
+                -> Idle on Succeeded
+                -> Recover on Failed
+            }
+            State TryThird {
+                do TryAction("Attack3")
+                -> Attack3 on Succeeded
+                -> Attack2 on Failed
+            }
+            State Attack3 {
+                do HoldAction("Attack3")
+                -> Idle on Succeeded
+                -> Recover on Failed
+            }
+            State TryHeavy {
+                do TryAction("Heavy")
+                -> Heavy on Succeeded
+                -> Attack1 on Failed
+            }
+            State Heavy {
+                do HoldAction("Heavy")
+                -> Idle on Succeeded
+                -> Recover on Failed
+            }
+            State TryDodge {
+                do TryAction("Dodge")
+                -> Dodge on Succeeded
+                -> Attack1 on Failed
+            }
+            State Dodge {
+                do HoldAction("Dodge")
+                -> Idle on Succeeded
+                -> Recover on Failed
+            }
+            State Hit {
+                do HoldAction("Hit")
+                -> Idle on Succeeded
+            }
+            State Recover {
+                do HoldAction("Recover")
+                -> Idle on Succeeded
+            }
+        }
+        State Dead {
+            do HoldAction("Dead")
+        }
+    }
+}
