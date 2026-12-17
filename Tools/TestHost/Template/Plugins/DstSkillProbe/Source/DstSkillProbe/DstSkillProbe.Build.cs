@@ -10,7 +10,7 @@ public class DstSkillProbe : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"Core", "CoreUObject", "Engine", "GameplayTags", "GameplayTasks", "GameplayAbilities",
-			"StateTreeModule", "DreamStateTreeCompiler", "DreamStateTreeLang", "Projects",
+			"StateTreeModule", "DreamStateTreeCompiler", "DreamStateTreeLang", "Projects", "AssetRegistry",
 		});
 	}
 }

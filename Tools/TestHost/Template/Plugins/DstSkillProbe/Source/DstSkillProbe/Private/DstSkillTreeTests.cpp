@@ -2,38 +2,53 @@
 
 #include "DstSkillNodes.h"
 
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "DstDriver.h"
 #include "Engine/World.h"
 #include "GameplayTagsManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "StateTree.h"
 #include "StateTreeExecutionContext.h"
 #include "StateTreeInstanceData.h"
 #include "Tests/AutomationCommon.h"
+#include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace UE::DstSkillProbe
 {
-	UStateTree* CompileSword(FAutomationTestBase& Test, const FString& Case)
+	UStateTree* CompileSword(FAutomationTestBase& Test, const FString& Folder, bool bRebuild)
 	{
 		using namespace UE::DreamStateTree::Compiler;
-		// The probe is UncookedOnly. Register fixture tags on demand, as in DstTestTags.
-		UGameplayTagsManager& Tags = UGameplayTagsManager::Get();
-		Tags.AddNativeGameplayTag(TEXT("DstSkillProbe.Event.HitTaken"), TEXT("Test hit"));
-		Tags.AddNativeGameplayTag(TEXT("DstSkillProbe.Event.Death"), TEXT("Test death"));
 		const FString Root = IPluginManager::Get().FindPlugin(TEXT("DstSkillProbe"))->GetBaseDir() / TEXT("Tests");
 		FDstBuildOptions Options;
 		Options.bSave = false;
 		Options.Roots.Add(Root);
-		Options.OverrideAssetPath = FString::Printf(TEXT("/Game/DstSkillProbe/Test_%s.Test_%s"), *Case, *Case);
+		Options.OverrideAssetPath = Folder / TEXT("Sword.Sword");
 		const FDstFileResult Result = BuildDstFile(Root / TEXT("Sword.dtr"), Options);
 		if (!Result.Succeeded() || !Result.Generated.IsSet() || !Result.Generated->bCompiled)
 		{
 			Test.AddError(TEXT("Compiling Sword.dtr failed: ") + FormatDstDiagnostics(Result.Diagnostics));
 			return nullptr;
 		}
-		return Result.Generated->Asset;
+		if (!bRebuild) { return Result.Generated->Asset; }
+
+		FString Text;
+		DreamStateTree::Lang::FDstDiagnosticSink Sink;
+		if (!DecompileDstAsset(*Result.Generated->Asset, FDstDecompileOptions(), Text, Sink) || Sink.Num() != 0)
+		{
+			Test.AddError(TEXT("Decompiling Sword failed: ") + FormatDstDiagnostics(Sink));
+			return nullptr;
+		}
+		Options.OverrideAssetPath = Folder / TEXT("Rebuilt.Rebuilt");
+		const FDstFileResult Rebuilt = BuildDstText(Root / TEXT("Rebuilt.dtr"), Text, Options);
+		if (!Rebuilt.Succeeded() || !Rebuilt.Generated.IsSet() || !Rebuilt.Generated->bCompiled)
+		{
+			Test.AddError(TEXT("Rebuilding Sword failed: ") + FormatDstDiagnostics(Rebuilt.Diagnostics));
+			return nullptr;
+		}
+		return Rebuilt.Generated->Asset;
 	}
 }
 
@@ -46,15 +61,37 @@ void FDstSkillTreeTest::GetTests(TArray<FString>& Names, TArray<FString>& Comman
 		TEXT("ExpiredInput"), TEXT("ClosedWindow"), TEXT("CrossedWindow"), TEXT("ExpiredRetry"),
 		TEXT("DodgeCancel"), TEXT("HitInterrupt"), TEXT("DeathPriority") })
 	{
-		Names.Add(Name);
+		Names.Add(FString(TEXT("Source.")) + Name);
 		Commands.Add(Name);
+		Names.Add(FString(TEXT("Rebuilt.")) + Name);
+		Commands.Add(FString(TEXT("Rebuilt.")) + Name);
 	}
 }
 
-bool FDstSkillTreeTest::RunTest(const FString& Parameters)
+bool FDstSkillTreeTest::RunTest(const FString& Command)
 {
 	using namespace UE::DstSkillProbe;
-	TStrongObjectPtr<UStateTree> Tree(CompileSword(*this, Parameters));
+	// Tags in this uncooked module follow the test fixture convention in DstTestTags.
+	static const FGameplayTag Hit = UGameplayTagsManager::Get().AddNativeGameplayTag(TEXT("DstSkillProbe.Event.HitTaken"), TEXT("Test hit"));
+	static const FGameplayTag Death = UGameplayTagsManager::Get().AddNativeGameplayTag(TEXT("DstSkillProbe.Event.Death"), TEXT("Test death"));
+	FString Parameters = Command;
+	const bool bRebuild = Parameters.RemoveFromStart(TEXT("Rebuilt."));
+	const FString Folder = TEXT("/Game/DstSkillProbe/Run_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	ON_SCOPE_EXIT
+	{
+		// The driver registers and dirties new assets even for memory-only builds.
+		for (const TCHAR* Object : { TEXT("Rebuilt.Rebuilt"), TEXT("Sword.Sword") })
+		{
+			if (UStateTree* Asset = FindObject<UStateTree>(nullptr, *(Folder / Object)))
+			{
+				UPackage* Package = Asset->GetOutermost();
+				FAssetRegistryModule::AssetDeleted(Asset);
+				UE::StateTree::Compiler::RenameObjectToTransientPackage(Asset);
+				Package->SetDirtyFlag(false);
+			}
+		}
+	};
+	TStrongObjectPtr<UStateTree> Tree(CompileSword(*this, Folder, bRebuild));
 	if (!Tree.IsValid() || !TestTrue(TEXT("Engine compiled a runnable tree"), Tree->IsReadyToRun())) { return false; }
 
 	FTestWorldWrapper World;
@@ -169,7 +206,7 @@ bool FDstSkillTreeTest::RunTest(const FString& Parameters)
 	else if (Parameters == TEXT("HitInterrupt"))
 	{
 		Input->Press(TEXT("Heavy"), 421);
-		Context.SendEvent(FGameplayTag::RequestGameplayTag(TEXT("DstSkillProbe.Event.HitTaken")));
+		Context.SendEvent(Hit);
 		Step(421, TEXT("Hit"));
 		TestEqual(TEXT("Hit wins before submitting heavy"), Input->Attempts, 1);
 		TestTrue(TEXT("Hit clears buffered command"), Input->Command.IsNone());
@@ -183,13 +220,13 @@ bool FDstSkillTreeTest::RunTest(const FString& Parameters)
 	else if (Parameters == TEXT("DeathPriority"))
 	{
 		Input->Press(TEXT("Dodge"), 521);
-		Context.SendEvent(FGameplayTag::RequestGameplayTag(TEXT("DstSkillProbe.Event.HitTaken")));
-		Context.SendEvent(FGameplayTag::RequestGameplayTag(TEXT("DstSkillProbe.Event.Death")));
+		Context.SendEvent(Hit);
+		Context.SendEvent(Death);
 		Step(521, TEXT("Dead"));
 		TestFalse(TEXT("Death invalidates previous instance"), Fighter->Complete(First));
 		TestFalse(TEXT("No normal completion for death"), Fighter->Complete(Fighter->Generation));
 		Input->Press(TEXT("Light"), 531);
-		Context.SendEvent(FGameplayTag::RequestGameplayTag(TEXT("DstSkillProbe.Event.HitTaken")));
+		Context.SendEvent(Hit);
 		Step(531, TEXT("Dead"));
 		TestEqual(TEXT("Neither dodge nor restart committed"), Fighter->Commits, 1);
 		TestEqual(TEXT("Death won without entering hit first"), Fighter->Generation, First + 1);
